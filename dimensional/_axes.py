@@ -1,9 +1,25 @@
-"""Candidate dimensionless axes for data collapse."""
+"""Private candidate generation for data collapse.
 
+_prepare_search validates the experiment rows and returns two independent
+lists of dimensionless monomials. No scores or pairwise grid are computed.
+
+>>> from dimensional import Dimension
+>>> L, T = Dimension(L=1), Dimension(T=1)
+>>> dims = dict(t=T, d=L, speed=L/T, length=L)
+>>> runs = [[dict(t=t, d=v*t, speed=v, length=4) for t in (0, 1)]
+...         for v in (2, 3)]
+>>> rows, xs, ys = _prepare_search(runs, dims, x="t", y="d",
+...                                scales=["speed", "length"])
+>>> xs == [dict(t=1, speed=1, length=-1)] and ys == [dict(d=1, length=-1)]
+True
+"""
+
+from collections.abc import Mapping
+from fractions import Fraction
 from itertools import combinations, product
-from math import comb
+from math import comb, isfinite
 
-from .buckingham import _primitive, buckingham_pi
+from .buckingham import _primitive, buckingham_pi, dimensional_matrix
 
 
 def _candidate_axes(dimensions, *, max_groups=2, max_power=2, max_terms=4):
@@ -47,3 +63,87 @@ def _candidate_axes(dimensions, *, max_groups=2, max_power=2, max_terms=4):
 
     return [{k: p for k, p in zip(dimensions, axis) if p}
             for axis in sorted(axes, key=cost)]
+
+
+def _axis_groups(axis, references, dimensions, **bounds):
+    """Generate rescalings of one measurement using only allowed references."""
+    # Exclude the other measurement before building the basis. Filtering
+    # afterward could miss valid groups when the excluded column was a pivot.
+    allowed = {name: dimensions[name] for name in (*references, axis)}
+    groups = []
+    for powers in _candidate_axes(allowed, **bounds):
+        if axis in powers:
+            # Unit exponent preserves the sign and zeros of the measurement.
+            # Only positive references acquire fractional or negative powers.
+            groups.append({name: Fraction(power, powers[axis])
+                           for name, power in powers.items()})
+    if not groups:
+        raise ValueError(f"No dimensionless axis for {axis!r} within search bounds")
+    return groups
+
+
+def _measurements(runs, names):
+    """Copy only selected columns once, including for single-pass iterators."""
+    references = set(names[2:])
+    clean = []
+    for i, run in enumerate(runs, 1):
+        points = []
+        for j, row in enumerate(run, 1):
+            where = f"Run {i}, row {j}"
+            if not isinstance(row, Mapping):
+                raise TypeError(f"{where}: expected a mapping")
+            point = {}
+            for name in names:
+                if name not in row:
+                    raise ValueError(f"{where}: missing {name!r}")
+                raw = row[name]
+                if isinstance(raw, bool):
+                    raise ValueError(f"{where}: boolean measurement {name!r}")
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError, OverflowError) as exc:
+                    raise ValueError(f"{where}: invalid measurement {name!r}") from exc
+                if not isfinite(value):
+                    raise ValueError(f"{where}: nonfinite measurement {name!r}")
+                if name in references and value <= 0:
+                    raise ValueError(f"{where}: reference {name!r} must be positive")
+                point[name] = value
+            points.append(point)
+        if len(points) < 2:
+            raise ValueError(f"Run {i} needs at least two measurements")
+        clean.append(points)
+    if len(clean) < 2:
+        raise ValueError("Provide at least two runs")
+    return clean
+
+
+def _prepare_search(runs, dimensions, *, x, y, scales,
+                    max_groups=2, max_power=2, max_terms=4):
+    """Return validated runs and separate x and y group lists for automatic search.
+
+    As in data_collapse, x and y are the measured coordinates. Here scales
+    is the ordered pool of positive references, which can be dependent. Supply only
+    independently measured references, never copies or functions of y. Extra
+    columns are ignored. The search cannot detect leakage hidden in a reference.
+
+    Each group contains its own coordinate to power one and no other measured
+    coordinate. Keep the two lists separate to avoid allocating their product.
+    """
+    if not isinstance(dimensions, Mapping):
+        raise TypeError("Expected a mapping of dimensions")
+    if isinstance(scales, (str, bytes, set, frozenset)):
+        raise TypeError("Provide reference names in a stable order")
+    references = tuple(scales)
+    names = (x, y, *references)
+    if any(not isinstance(name, str) or not name.strip() for name in names):
+        raise ValueError("Expected nonempty quantity names")
+    if len(set(names)) != len(names):
+        raise ValueError("Axes and reference quantities must be distinct")
+    for name in names:
+        if name not in dimensions:
+            raise ValueError(f"Missing dimension for {name!r}")
+    dimensional_matrix({name: dimensions[name] for name in names})
+    bounds = dict(max_groups=max_groups, max_power=max_power, max_terms=max_terms)
+    xs = _axis_groups(x, references, dimensions, **bounds)
+    ys = _axis_groups(y, references, dimensions, **bounds)
+    return _measurements(runs, names), xs, ys
