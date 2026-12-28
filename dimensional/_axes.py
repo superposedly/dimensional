@@ -12,12 +12,20 @@ lists of dimensionless monomials. No scores or pairwise grid are computed.
 ...                                scales=["speed", "length"])
 >>> xs == [dict(t=1, speed=1, length=-1)] and ys == [dict(d=1, length=-1)]
 True
+
+_valid_axes screens each list separately, retaining row order for pairing.
+
+>>> gx, xvals = next(_valid_axes(rows, xs, axis="t", predictor=True))
+>>> gy, yvals = next(_valid_axes(rows, ys, axis="d", predictor=False))
+>>> xvals == yvals
+True
 """
 
 from collections.abc import Mapping
 from fractions import Fraction
 from itertools import combinations, product
-from math import comb, isfinite
+from math import comb, copysign, fsum, isclose, isfinite, log2
+from sys import float_info
 
 from .buckingham import _primitive, buckingham_pi, dimensional_matrix
 
@@ -147,3 +155,61 @@ def _prepare_search(runs, dimensions, *, x, y, scales,
     xs = _axis_groups(x, references, dimensions, **bounds)
     ys = _axis_groups(y, references, dimensions, **bounds)
     return _measurements(runs, names), xs, ys
+
+
+def _scaled_value(row, axis, references):
+    """Evaluate one signed monomial from _axis_groups on a validated row."""
+    value = row[axis]
+    if value == 0 or not references:
+        return value
+    # Combine exponents before exponentiation. A change of units can make
+    # an individual power overflow even when the dimensionless result is small.
+    terms = [log2(abs(value))]
+    for key, power in references:
+        term = power * log2(row[key])
+        if not isfinite(term):
+            raise OverflowError("Unrepresentable scaling exponent")
+        terms.append(term)
+    return copysign(2.0 ** fsum(terms), value)
+
+
+def _valid_axes(runs, groups, *, axis, predictor):
+    """Yield (group, values by run) for usable axes from _prepare_search.
+
+    Predictors must have distinct locations in each run. Responses must
+    vary within at least one experiment, since differences between constant
+    runs alone give no curve shape. Use a relative tolerance of 1e-12 for
+    roundoff, with no absolute floor on the signal size.
+
+    Discard a whole candidate on overflow, subnormal results or underflow
+    of a nonzero measurement. Never drop individual rows or experiments.
+    Raise ValueError if every candidate fails.
+    """
+    found = False
+    for group in groups:
+        values = []
+        varying = False
+        try:
+            refs = [(key, float(p)) for key, p in group.items() if key != axis]
+            for run in runs:
+                scaled = [_scaled_value(row, axis, refs) for row in run]
+                if any(not isfinite(v) or (row[axis] != 0 and abs(v) < float_info.min)
+                       for row, v in zip(run, scaled)):
+                    break
+                lo, hi = min(scaled), max(scaled)
+                if not isfinite(hi - lo):
+                    break
+                if predictor:
+                    ordered = sorted(scaled)
+                    if any(isclose(a, b, rel_tol=1e-12)
+                           for a, b in zip(ordered, ordered[1:])):
+                        break
+                varying |= not isclose(lo, hi, rel_tol=1e-12)
+                values.append(scaled)
+        except OverflowError:
+            continue
+        if len(values) == len(runs) and varying:
+            found = True
+            yield group, values
+    if not found:
+        raise ValueError(f"No nondegenerate transformations for {axis!r}")
