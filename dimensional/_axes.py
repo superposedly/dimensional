@@ -90,7 +90,7 @@ def _axis_groups(axis, references, dimensions, **bounds):
     return groups
 
 
-def _measurements(runs, names):
+def _measurements(runs, names, *, validation=False):
     """Copy only selected columns once, including for single-pass iterators."""
     references = set(names[2:])
     clean = []
@@ -120,7 +120,9 @@ def _measurements(runs, names):
         if len(points) < 2:
             raise ValueError(f"Run {i} needs at least two measurements")
         clean.append(points)
-    if len(clean) < 2:
+    if validation and not clean:
+        raise ValueError("Provide at least one validation run")
+    if not validation and len(clean) < 2:
         raise ValueError("Provide at least two runs")
     return clean
 
@@ -177,13 +179,14 @@ class _NoValidAxis(ValueError):
     """All transformations failed on these measurements."""
 
 
-def _valid_axes(runs, groups, *, axis, predictor):
+def _valid_axes(runs, groups, *, axis, predictor, allow_flat=False):
     """Yield (group, values by run) for usable axes from _prepare_search.
 
     Predictors must have distinct locations in each run. Responses must
     vary within at least one experiment, since differences between constant
     runs alone give no curve shape. Use a relative tolerance of 1e-12 for
-    roundoff, with no absolute floor on the signal size.
+    roundoff, with no absolute floor on the signal size. Set allow_flat
+    only for validation responses, whose scale is fixed by training.
 
     Discard a whole candidate on overflow, subnormal results or underflow
     of a nonzero measurement. Never drop individual rows or experiments.
@@ -212,7 +215,7 @@ def _valid_axes(runs, groups, *, axis, predictor):
                 values.append(scaled)
         except OverflowError:
             continue
-        if len(values) == len(runs) and varying:
+        if len(values) == len(runs) and (varying or allow_flat):
             found = True
             yield group, values
     if not found:

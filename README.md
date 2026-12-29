@@ -38,6 +38,7 @@ The second equation is missing a factor of time. Dimensional analysis can catch 
 | Rewrite equations or systems in dimensionless form | [`nondimensionalize`](#nondimensionalization) |
 | Check whether a model reproduces full-scale conditions | [`scale_check`](#model-similarity) |
 | Compare rescaled experimental curves | [`data_collapse`](#data-collapse) |
+| Select axes and validate on fresh experiments | [`auto_collapse`](#automatic-axis-selection) |
 
 ## Examples
 
@@ -127,15 +128,44 @@ print(result.rmse)  # 0.0
 
 Choose positive reference quantities that uniquely determine both scales. Each run needs at least two points with distinct scaled x values. The score measures pairwise error over the shared interval using linear interpolation. Zero means the curves agree at every comparison point.
 
+### Automatic axis selection
+
+Give `auto_collapse` an ordered pool of positive reference measurements. Here two lengths compete to scale time and displacement. The final experiment is reserved for validation.
+
+```python
+from dimensional import Dimension, auto_collapse
+
+L, T = Dimension(L=1), Dimension(T=1)
+dims = dict(t=T, d=L, V=L/T, L=L, R=L)
+runs = [
+    [dict(t=z*size/v, d=size*(1+2*z), V=v, L=size, R=r)
+     for z in (0, 0.25, 0.5, 0.75, 1)]
+    for size, v, r in [(1, 2, 4), (2, 1, 1), (4, 1, 2), (8, 2, 1), (4, 4, 8)]
+]
+fit = auto_collapse(runs[:-1], dims, x="t", y="d", scales=["V", "L", "R"],
+                    validation=runs[-1:], max_power=1, seed=7)
+assert fit.x_group == {"t": 1, "V": 1, "L": -1}
+assert fit.y_group == {"d": 1, "L": -1}
+print(round(fit.validation.error, 6), fit.warnings)  # 0.0 ()
+```
+
+Use at least two training experiments and one independent validation experiment. Keep whole experiments together and exclude references derived from the response. The search tests bounded combinations of Buckingham groups, so reference order and search bounds can affect the result.
+
+- `fit.training` ranks axes by leave-one-experiment-out prediction. `fit.validation` uses the selected training curves alone, without extrapolation. Both divide each run's RMSE by the mean training response range and weight runs equally.
+- `score` adds mean lost coverage to `error`. Inspect `fit.validation.runs` for prediction counts, coverage and normalized errors. Each run needs two predictions and at least 50% coverage by default. Insufficient validation support gives an infinite score.
+- `fit.stability` measures how often the axes win on training subsets. Check `fit.weak` and `fit.warnings` for ties, limited evidence, competitive shuffled responses or poor predictions. These checks are heuristic, particularly for serially correlated samples.
+
 ## Tests
 
 ```sh
 python3 -m unittest discover
+python3 -m tests.test_auto_collapse
 ```
+
+The second command benchmarks exact axis recovery on 12 seeded noisy datasets, each with six training and two validation experiments on unequal grids.
 
 ## Roadmap
 
-- Automatic selection of data collapse axes
 - Physical law discovery
 - Dominant balance analysis
 - LaTeX export

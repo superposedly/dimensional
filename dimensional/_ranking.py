@@ -35,7 +35,8 @@ from .collapse import _leave_one_out
 
 
 @dataclass(frozen=True)
-class _RunScore:
+class RunScore:
+    """One experiment. Coverage is the smaller of sample and interval support."""
     total: int
     predicted: int
     range_coverage: float
@@ -47,9 +48,10 @@ class _RunScore:
 
 
 @dataclass(frozen=True)
-class _Evaluation:
+class CollapseScore:
+    """Mean normalized RMSE plus lost coverage. Unsupported scores are infinite."""
     scale: float
-    runs: tuple[_RunScore, ...]
+    runs: tuple[RunScore, ...]
     error: Optional[float]
     penalty: float
     score: float
@@ -59,17 +61,13 @@ class _Evaluation:
 class _RankedPair:
     x_group: dict[str, Fraction]
     y_group: dict[str, Fraction]
-    evaluation: _Evaluation
+    evaluation: CollapseScore
 
 
-def _range_coverage(intervals, index):
-    lo, hi = intervals[index]
-    fractions = []
-    for j, (a, b) in enumerate(intervals):
-        if j != index:
-            width = max(0.0, min(b, hi) - max(a, lo))
-            fractions.append(width / (hi - lo))
-    return mean(fractions)
+def _range_coverage(xs, intervals):
+    lo, hi = min(xs), max(xs)
+    return mean(max(0.0, min(b, hi) - max(a, lo)) / (hi - lo)
+                for a, b in intervals)
 
 
 def _scaled_residual(actual, prediction, scale):
@@ -94,20 +92,27 @@ def _score_pair(x_runs, y_runs, *, min_overlap=0.5):
     if scale <= 0:
         raise ValueError("A positive within-run response scale is required")
 
-    runs = []
-    for i, (ys, estimates) in enumerate(zip(y_runs, predictions)):
-        residuals = [_scaled_residual(y, p, scale)
-                     for y, p in zip(ys, estimates) if p is not None]
-        n = len(residuals)
-        # hypot avoids squaring large or tiny values directly.
-        nrmse = hypot(*residuals) / sqrt(n) if n else None
-        runs.append(_RunScore(len(ys), n, _range_coverage(intervals, i), nrmse))
+    runs = [_run_score(xs, ys, estimates, scale, intervals[:i] + intervals[i+1:])
+            for i, (xs, ys, estimates) in enumerate(zip(x_runs, y_runs, predictions))]
+    return _summarize(runs, scale, min_overlap)
 
+
+def _run_score(xs, ys, estimates, scale, intervals):
+    """Use only the intervals of experiments eligible to predict this run."""
+    residuals = [_scaled_residual(y, p, scale)
+                 for y, p in zip(ys, estimates) if p is not None]
+    n = len(residuals)
+    # hypot avoids squaring large or tiny values directly.
+    nrmse = hypot(*residuals) / sqrt(n) if n else None
+    return RunScore(len(ys), n, _range_coverage(xs, intervals), nrmse)
+
+
+def _summarize(runs, scale, min_overlap):
     penalty = mean(1 - run.coverage for run in runs)
     error = mean(run.nrmse for run in runs) if all(r.predicted for r in runs) else None
     supported = all(r.predicted >= 2 and r.coverage >= min_overlap for r in runs)
     score = error + penalty if supported else inf
-    return _Evaluation(scale, tuple(runs), error, penalty, score)
+    return CollapseScore(scale, tuple(runs), error, penalty, score)
 
 
 def _rank_axes(x_axes, y_axes, *, min_overlap=0.5, limit=10):
