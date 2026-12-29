@@ -173,6 +173,10 @@ def _scaled_value(row, axis, references):
     return copysign(2.0 ** fsum(terms), value)
 
 
+class _NoValidAxis(ValueError):
+    """All transformations failed on these measurements."""
+
+
 def _valid_axes(runs, groups, *, axis, predictor):
     """Yield (group, values by run) for usable axes from _prepare_search.
 
@@ -212,4 +216,4 @@ def _valid_axes(runs, groups, *, axis, predictor):
             found = True
             yield group, values
     if not found:
-        raise ValueError(f"No nondegenerate transformations for {axis!r}")
+        raise _NoValidAxis(f"No nondegenerate transformations for {axis!r}")
