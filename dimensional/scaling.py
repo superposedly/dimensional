@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Mapping
 
-from .buckingham import _reduce, dimensional_matrix
+from .buckingham import _null_vectors, _reduce, dimensional_matrix
 from .dimensions import Dimension
 
 
@@ -57,6 +57,61 @@ def _exponent_constraints(
         tuple(row[-1] for row in independent),
         tuple(pivots),
     )
+
+
+@dataclass(frozen=True)
+class _ExponentFamily:
+    """All solutions are particular + sum(t[i] * basis[i]).
+
+    Each vector follows names. The parameter t[i] is the exponent of
+    names[free[i]]. Reordering inputs can change the chosen coordinates.
+    """
+
+    names: tuple[str, ...]
+    particular: tuple[Fraction, ...]
+    free: tuple[int, ...]
+    basis: tuple[tuple[Fraction, ...], ...]
+
+
+def _solve_exponents(
+    target: Dimension, quantities: Mapping[str, Dimension]
+) -> _ExponentFamily:
+    """Solve the affine constraints and verify against the original SI powers.
+
+    Set all free powers to zero for one solution. Varying each in turn
+    by one gives independent dimensionless directions. The pivot powers
+    are then determined, so these directions span every allowed change.
+
+    >>> length = Dimension(L=1)
+    >>> family = _solve_exponents(length, {"area": length**2, "radius": length})
+    >>> family.particular == (Fraction(1, 2), 0)
+    True
+    >>> family.free == (1,) and family.basis == ((Fraction(-1, 2), 1),)
+    True
+    """
+    system = _exponent_constraints(target, quantities)
+    width = len(system.names)
+    particular = [Fraction(0)] * width
+    for pivot, value in zip(system.pivots, system.rhs):
+        particular[pivot] = value
+
+    def dimension(powers):
+        result = Dimension()
+        for name, power in zip(system.names, powers):
+            if power:
+                result *= quantities[name]**power
+        return result
+
+    if dimension(particular).exponents != target.exponents:
+        raise ArithmeticError("Particular powers do not reproduce the target dimension")
+
+    free, basis = [], []
+    for column, direction in _null_vectors(system.coefficients, system.pivots, width):
+        if not dimension(direction).is_dimensionless():
+            raise ArithmeticError("Free direction changes the target dimension")
+        free.append(column)
+        basis.append(direction)
+    return _ExponentFamily(system.names, tuple(particular), tuple(free), tuple(basis))
 
 
 def scaling_law(

@@ -44,6 +44,23 @@ def _reduce(rows):
     return pivots
 
 
+def _null_vectors(rows, pivots, width):
+    """Yield each free column and its rational direction from reduced rows.
+
+    The directions restrict to the identity on free columns. Pass width
+    explicitly because a rank-zero system may have no rows.
+    """
+    for free in range(width):
+        if free in pivots:
+            continue
+        # Set one free exponent to 1 and solve for the pivot exponents.
+        vector = [Fraction(0)] * width
+        vector[free] = Fraction(1)
+        for row, pivot in zip(rows, pivots):
+            vector[pivot] = -row[free]
+        yield free, tuple(vector)
+
+
 def _primitive(vector):
     """Clear denominators and make the first nonzero exponent positive."""
     scale = lcm(*(x.denominator for x in vector))
@@ -71,14 +88,7 @@ def buckingham_pi(
         return _sparse_basis(tuple(quantities), rows[:len(pivots)])
 
     groups = []
-    for free in range(len(quantities)):
-        if free in pivots:
-            continue
-        # Set one free exponent to 1 and solve for the pivot exponents.
-        vector = [Fraction(0)] * len(quantities)
-        vector[free] = Fraction(1)
-        for row, pivot in zip(rows, pivots):
-            vector[pivot] = -row[free]
+    for _, vector in _null_vectors(rows, pivots, len(quantities)):
         powers = _primitive(vector)
         groups.append({name: p for name, p in zip(quantities, powers) if p})
     return groups
