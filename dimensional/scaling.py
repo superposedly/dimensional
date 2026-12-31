@@ -8,6 +8,23 @@ from .buckingham import _null_vectors, _reduce, dimensional_matrix
 from .dimensions import Dimension
 
 
+def _law_dimensions(dimensions, target, inputs):
+    """Select a target and an ordered, disjoint pool of power-law inputs."""
+    if not isinstance(dimensions, Mapping):
+        raise TypeError("Expected a mapping of dimensions")
+    if isinstance(inputs, (str, bytes, set, frozenset)):
+        raise TypeError("Provide input names in a stable order")
+    names = (target, *inputs)
+    if any(not isinstance(k, str) or not k.strip() for k in names):
+        raise ValueError("Expected nonempty quantity names")
+    if len(set(names)) != len(names):
+        raise ValueError("Target and inputs must be distinct")
+    for k in names:
+        if k not in dimensions:
+            raise ValueError(f"Missing dimension for {k!r}")
+    return dimensions[target], {k: dimensions[k] for k in names[1:]}
+
+
 @dataclass(frozen=True)
 class _ExponentConstraints:
     """Independent rows of the reduced system A p = b for exponent vector p.

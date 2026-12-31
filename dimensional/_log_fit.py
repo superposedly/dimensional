@@ -8,7 +8,7 @@ from statistics import mean
 
 from ._least_squares import _LeastSquaresResult, _least_squares
 from .dimensions import Dimension
-from .scaling import _ExponentFamily, _solve_exponents
+from .scaling import _ExponentFamily, _law_dimensions, _solve_exponents
 
 
 @dataclass(frozen=True)
@@ -131,19 +131,9 @@ def _fit_log_law(
     >>> round(fit.predict(dict(x=400, z=900)), 8)  # metres to centimetres
     1800.0
     """
-    if not isinstance(dimensions, Mapping):
-        raise TypeError("Expected a mapping of dimensions")
-    if isinstance(inputs, (str, bytes, set, frozenset)):
-        raise TypeError("Provide input names in a stable order")
-    names = (target, *inputs)
-    if any(not isinstance(k, str) or not k.strip() for k in names):
-        raise ValueError("Expected nonempty quantity names")
-    if len(set(names)) != len(names):
-        raise ValueError("Target and inputs must be distinct")
-    for k in names:
-        if k not in dimensions:
-            raise ValueError(f"Missing dimension for {k!r}")
-    family = _solve_exponents(dimensions[target], {k: dimensions[k] for k in names[1:]})
+    target_dim, quantities = _law_dimensions(dimensions, target, inputs)
+    family = _solve_exponents(target_dim, quantities)
+    names = (target, *family.names)
 
     offsets = (1, *(-p for p in family.particular))
     design, rhs = [], []
