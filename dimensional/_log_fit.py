@@ -3,7 +3,7 @@
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from fractions import Fraction
-from math import frexp, fsum, isfinite, log
+from math import exp, frexp, fsum, isfinite, log
 from statistics import mean
 
 from ._least_squares import _LeastSquaresResult, _least_squares
@@ -20,6 +20,36 @@ class _LogFit:
     least_squares: _LeastSquaresResult
 
     @property
+    def prefactor(self) -> float:
+        """Dimensionless multiplier from the uncentered log intercept.
+
+        This estimates a geometric scale. No correction for arithmetic
+        mean prediction under multiplicative noise is applied.
+        """
+        return _positive_exp(self.log_intercept, "Prefactor")
+
+    def predict_log(self, row: Mapping[str, float]) -> float:
+        """Predict the natural log of the target from positive inputs only.
+
+        Use one coherent system of multiplicative units for all inputs.
+        Since the powers satisfy the dimensional constraints, a base unit
+        change shifts this result by the log of the target conversion factor.
+        """
+        if not isinstance(row, Mapping):
+            raise TypeError("Expected a mapping of predictor values")
+        parts = [_log_parts(row, name, 1) for name in self.family.names]
+        return _log_product(parts, self.powers.values(), offset=self.log_intercept)
+
+    def predict(self, row: Mapping[str, float]) -> float:
+        """Return the target in the units implied by the inputs.
+
+        Exponentiate only the final sum. A prediction can be representable
+        even when its prefactor or an individual power exceeds float range.
+        Use predict_log if the result itself is outside that range.
+        """
+        return _positive_exp(self.predict_log(row), "Prediction")
+
+    @property
     def powers(self) -> dict[str, Fraction]:
         """Lift the fitted coordinates back into the exact affine family.
 
@@ -33,6 +63,17 @@ class _LogFit:
             )
             for i, name in enumerate(self.family.names)
         }
+
+
+def _positive_exp(value: float, label: str) -> float:
+    """Reject overflow and underflow to zero for a strictly positive law."""
+    try:
+        result = exp(value)
+    except OverflowError as exc:
+        raise OverflowError(f"{label} exceeds float range") from exc
+    if result == 0:
+        raise OverflowError(f"{label} underflows to zero")
+    return result
 
 
 def _log_parts(row, name, index):
@@ -54,11 +95,12 @@ def _log_parts(row, name, index):
     return log(mantissa), exponent
 
 
-def _log_product(parts, powers):
+def _log_product(parts, powers, *, offset=0.0):
     # Combine binary exponents exactly before multiplying by log(2). Otherwise
     # log(3*x) - log(x) can suggest spurious variation across extreme scales.
     shift = sum(e*p for (_, e), p in zip(parts, powers))
-    return fsum([float(shift)*log(2), *(m*float(p) for (m, _), p in zip(parts, powers))])
+    return fsum([offset, float(shift)*log(2),
+                 *(m*float(p) for (m, _), p in zip(parts, powers))])
 
 
 def _fit_log_law(
@@ -82,6 +124,12 @@ def _fit_log_law(
     >>> fit = _fit_log_law(rows, dict(x=L, z=L, y=L), target="y", inputs=["x", "z"])
     >>> [round(float(p), 8) for p in fit.powers.values()]
     [0.5, 0.5]
+    >>> round(fit.prefactor, 8)
+    3.0
+    >>> round(fit.predict(dict(x=4, z=9)), 8)
+    18.0
+    >>> round(fit.predict(dict(x=400, z=900)), 8)  # metres to centimetres
+    1800.0
     """
     if not isinstance(dimensions, Mapping):
         raise TypeError("Expected a mapping of dimensions")
