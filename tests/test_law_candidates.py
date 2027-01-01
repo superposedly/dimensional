@@ -4,9 +4,10 @@ import random
 import unittest
 from fractions import Fraction
 from itertools import permutations, product
+from unittest.mock import patch
 
 from dimensional import Dimension
-from dimensional._law_candidates import _candidate_laws
+from dimensional._law_candidates import _candidate_laws, _verified_laws
 
 
 L, T, M = Dimension(L=1), Dimension(T=1), Dimension(M=1)
@@ -18,6 +19,59 @@ def motion_oracle():
         a, b, c, d = indices
         if a + b + d == 2 and c == a + 2*b:
             yield {k: Fraction(n, 2) for k, n in zip("vgtu", indices) if n}
+
+
+class CandidateVerificationTests(unittest.TestCase):
+    def test_merge_all_motion_pivot_orders(self):
+        inputs = dict(v=L/T, g=L/T**2, t=T, u=L)
+        pool = [
+            law for order in permutations(inputs)
+            for law in _candidate_laws(dict(x=L, **inputs), target="x", inputs=order,
+                                       max_power=2)
+        ]
+        self.assertEqual(len(pool), 24 * 37)
+        unique = list(_verified_laws(L, inputs, iter(pool)))
+        self.assertCountEqual(unique, list(motion_oracle()))
+        self.assertEqual(unique, pool[:37])
+        self.assertEqual(list(_verified_laws(L, inputs, unique)), unique)
+
+    def test_exact_identity_and_input_order(self):
+        inputs = dict(b=L, a=L, c=L)
+        close = 1 + Fraction(1, 10**60)
+        self.assertEqual(float(close), 1.0)
+        first = dict(a=1, c=0, b=-1)
+        laws = [first, dict(b=-1, a=Fraction(2, 2)), {}, dict(c=0),
+                dict(a=close, b=-close), dict(a=-1, b=1), dict(a=2, b=-2),
+                dict(c=1, b=-1)]
+        result = list(_verified_laws(Dimension(), inputs, laws))
+        self.assertEqual(result, [dict(b=-1, a=1), {}, *laws[4:]])
+        self.assertEqual(list(result[0]), ["b", "a"])
+        self.assertTrue(all(isinstance(p, Fraction) for p in result[0].values()))
+        self.assertEqual(first, dict(a=1, c=0, b=-1))
+
+    def test_exact_mismatch_on_each_base_dimension(self):
+        for axis in ("M", "L", "T", "theta", "I", "N", "J"):
+            dim = Dimension(**{axis: 1})
+            bad = 1 + Fraction(1, 10**60)
+            with self.subTest(axis=axis), self.assertRaisesRegex(ValueError, "target dimension"):
+                list(_verified_laws(dim, {"x": dim}, [{"x": 1}, {"x": bad}]))
+
+    def test_validate_before_removing_zeros_or_duplicates(self):
+        for bad in (True, 1.0, 0.0, "1", None):
+            with self.subTest(bad=bad), self.assertRaises(TypeError):
+                list(_verified_laws(L, {"x": L}, [{"x": 1}, {"x": bad}]))
+        with self.assertRaisesRegex(ValueError, "Unknown candidate input"):
+            list(_verified_laws(L, {"x": L}, [{"x": 1}, {"x": 1, "y": 0}]))
+
+    def test_generation_checks_products_independently(self):
+        def search(products):
+            with patch("dimensional._law_candidates._bounded_products", return_value=products):
+                return _candidate_laws(dict(y=L, a=L, b=T), target="y", inputs=["a", "b"])
+
+        self.assertEqual(search([dict(a=1, b=0), dict(a=1)]), [dict(a=1)])
+        for bad in ({}, dict(b=1), dict(a=1, b=1), dict(a=-1)):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "target dimension"):
+                search([dict(a=1), bad])
 
 
 class CandidateLawTests(unittest.TestCase):
