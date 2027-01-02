@@ -160,13 +160,16 @@ Use at least two training experiments and one independent validation experiment.
 ```sh
 python3 -m unittest discover
 python3 -m tests.test_auto_collapse
+python3 -m tests.test_law_ranking
 ```
 
 The second command benchmarks exact axis recovery on 12 seeded noisy datasets, each with six training and two validation experiments on unequal grids.
 
+The third command benchmarks the internal power-law ranking on 12 seeded trials each for pendulum period, quadratic drag and kinetic energy. Each trial ranks candidates by leave-one-experiment-out log RMSE across six experiments. It then measures the top two models on three new experiments. The synthetic data include both experiment-level and measurement noise, and the search includes the generating law.
+
 ## Roadmap
 
-- Physical law discovery
+- Physical law discovery (candidate ranking is internal, public API pending)
 - Dominant balance analysis
 - LaTeX export
 
